@@ -187,18 +187,21 @@ async function startCam(){
     V.srcObject=stream;await V.play().catch(()=>{});return true;
   }catch(e){msg('Kamera izni gerekli. Tarayıcı ayarlarından izin verip tekrar dene.');return false}
 }
+let motionAsked=false;
 async function startMotion(){
-  try{if(typeof DeviceMotionEvent!=='undefined'&&DeviceMotionEvent.requestPermission){if(await DeviceMotionEvent.requestPermission()!=='granted')return}}catch(e){return}
-  addEventListener('devicemotion',onMotion);
+  if(motionAsked)return;
+  try{if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission){if(await DeviceOrientationEvent.requestPermission()!=='granted')return}}catch(e){return}
+  motionAsked=true;addEventListener('deviceorientation',onOrient);
 }
-function onMotion(e){
-  const r=e.rotationRate;if(!r||r.beta==null)return;
-  const now=performance.now(),dt=lastMot?Math.min(.05,(now-lastMot)/1000):0;lastMot=now;gyro=true;
-  const a=(typeof window.orientation==='number'?window.orientation:(screen.orientation?screen.orientation.angle:0))||0;
-  let dy,dp;
-  if(a===90){dy=-r.beta;dp=-r.gamma}else if(a===-90||a===270){dy=r.beta;dp=r.gamma}else{dy=-r.gamma;dp=r.beta}
-  yaw+=dy*dt;pitch=Math.max(-60,Math.min(60,pitch+dp*dt));
+/* Arka kameranın baktığı yön, ekran dik ya da yatay olsun fark etmez */
+const RAD=Math.PI/180;
+function onOrient(e){
+  if(e.alpha==null||e.beta==null)return;
+  const a=e.alpha*RAD,b=e.beta*RAD,c=e.gamma*RAD,cA=Math.cos(a),sA=Math.sin(a),cB=Math.cos(b),sB=Math.sin(b),cG=Math.cos(c),sG=Math.sin(c);
+  const vx=-(cG*sA*sB+cA*sG),vy=-(sA*sG-cA*cG*sB),vz=-cB*cG;
+  yaw=Math.atan2(vx,vy)/RAD;pitch=Math.asin(Math.max(-1,Math.min(1,vz)))/RAD;gyro=true;lastMot=performance.now();
 }
+const wrap=d=>((d+540)%360)-180;
 
 /* ---------- çizim yardımcıları ---------- */
 let W=0,H=0,DPR=1;
@@ -245,16 +248,25 @@ requestAnimationFrame(frame);
 
 /* ---------- antrenman: dronlar ---------- */
 function spawn(now){
-  const far=1+Math.random()*1.5;
-  drones.push({yaw:yaw+(Math.random()*140-70),pitch:pitch+(Math.random()*24-8),hp:2,far,ph:Math.random()*6,charge:now+2500+Math.random()*2500,vy:(Math.random()-.5)*14,dead:0});
+  const far=1+Math.random()*1.2,live=gyro&&now-lastMot<1500;
+  // hareket sensörü yoksa ya da ilk dronlarsa: ekranın içinde doğar
+  const spread=!live||drones.length<2&&stats.hits===0?22:Math.min(40+wave*15,110);
+  const y0=yaw+(Math.random()*2-1)*spread;
+  drones.push({yaw:y0,home:y0,pitch:(live?pitch:0)+(Math.random()*16-6),hp:2,far,ph:Math.random()*6,charge:now+3000+Math.random()*2500,vy:(Math.random()<.5?-1:1)*(3+Math.random()*4),dead:0});
+}
+function radar(now){
+  const R=34,x=W/2,y=Math.max(16,0)+86;
+  g.fillStyle='#0008';g.strokeStyle='#ffffff55';g.lineWidth=1;g.beginPath();g.arc(x,y,R,0,7);g.fill();g.stroke();
+  g.fillStyle='#ffffff22';g.beginPath();g.moveTo(x,y);g.arc(x,y,R,-Math.PI/2-.55,-Math.PI/2+.55);g.fill();
+  for(const d of drones){if(d.dead)continue;const ang=wrap(d.yaw-yaw)*RAD-Math.PI/2;
+    g.fillStyle=d.charge-now<1200?'#ff2d45':'#ffc23d';g.beginPath();g.arc(x+Math.cos(ang)*R*.75,y+Math.sin(ang)*R*.75,4,0,7);g.fill()}
 }
 function drawDrones(now,cx,cy){
   if(playing&&now>nextSpawn&&drones.filter(d=>!d.dead).length<Math.min(2+wave,6)){spawn(now);nextSpawn=now+Math.max(900,3200-wave*250)}
   const k=ppd();
   for(const d of drones){
-    if(!gyro)d.yaw+=Math.sin(now/1500+d.ph)*.15;
-    d.yaw+=d.vy*.016;if(Math.abs(d.yaw-yaw)>80)d.vy*=-1;
-    const x=cx+(d.yaw-yaw)*k,y=cy-(d.pitch-pitch)*k+Math.sin(now/400+d.ph)*6,r=34/d.far*zoom;
+    d.yaw+=d.vy*.016;if(Math.abs(d.yaw-d.home)>12)d.vy=-Math.sign(d.yaw-d.home)*Math.abs(d.vy);
+    const x=cx+wrap(d.yaw-yaw)*k,y=cy-(d.pitch-pitch)*k+Math.sin(now/400+d.ph)*6,r=40/d.far*zoom;
     d.sx=x;d.sy=y;d.r=r;
     if(d.dead){const t=(now-d.dead)/500;if(t<1){g.fillStyle=`rgba(255,180,60,${1-t})`;g.beginPath();g.arc(x,y,r*(1+t*2),0,7);g.fill()}continue}
     const vis=x>-r&&x<W+r&&y>-r&&y<H+r;
@@ -275,6 +287,7 @@ function drawDrones(now,cx,cy){
     if(playing&&now>d.charge){d.charge=now+3500+Math.random()*2500-wave*150;takeHit(8+wave*2,'DRON')}
   }
   drones=drones.filter(d=>!d.dead||now-d.dead<500);
+  radar(now);
 }
 
 /* ---------- oyun akışı ---------- */
